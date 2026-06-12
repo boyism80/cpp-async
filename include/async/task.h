@@ -6,8 +6,10 @@
 #include <coroutine>
 #include <exception>
 #include <memory>
+#include <utility>
 #include "atomic_acq_rel.h"
 #include "awaitable_result.h"
+#include "propagation.h"
 
 namespace async::details
 {
@@ -18,7 +20,8 @@ namespace async::details
     struct task_state final
     {
         atomic_acq_rel<void*> stateOrCompletion;
-        awaitable_result<T> result;
+        awaitable_result<T>   result;
+        propagation::token    awaiter_propagation;
 
         static std::shared_ptr<task_state> create_shared()
         {
@@ -88,6 +91,8 @@ namespace async
 
         [[nodiscard]] bool await_suspend(std::coroutine_handle<> handle) const
         {
+            m_state->awaiter_propagation = propagation::capture();
+
             void* handleAddress{ handle.address() };
 
             // In previous testing, it appeared that a non-empty continuation handle could have a nullptr .address(),
@@ -131,6 +136,11 @@ namespace async
                         "task<T>.await_resume() may not be called before await_ready() returns true."
                     };
                 }
+            }
+
+            if (auto context = std::exchange(m_state->awaiter_propagation, {}))
+            {
+                propagation::install(std::move(context));
             }
 
             return m_state->result();
@@ -181,6 +191,8 @@ namespace async::details
     template <typename T>
     struct task_promise_type final
     {
+        task_promise_type() { propagation::details::promise_init(m_propagation); }
+
         task<T> get_return_object()
         {
             std::shared_ptr<task_state<T>> state{ task_state<T>::create_shared() };
@@ -216,13 +228,28 @@ namespace async::details
             }
         }
 
+        template <typename U>
+        auto await_transform(async::task<U>&& awaitable)
+        {
+            return std::move(awaitable);
+        }
+
+        template <typename Awaitable>
+        auto await_transform(Awaitable&& awaitable)
+        {
+            return propagation::details::wrap_awaitable(std::forward<Awaitable>(awaitable));
+        }
+
     private:
-        std::weak_ptr<task_state<T>> m_state;
+        std::weak_ptr<task_state<T>>        m_state;
+        propagation::token                  m_propagation;
     };
 
     template <>
     struct task_promise_type<void> final
     {
+        task_promise_type() { propagation::details::promise_init(m_propagation); }
+
         task<void> get_return_object()
         {
             std::shared_ptr<task_state<void>> state{ task_state<void>::create_shared() };
@@ -250,7 +277,20 @@ namespace async::details
 
         constexpr void return_void() const noexcept {}
 
+        template <typename U>
+        auto await_transform(async::task<U>&& awaitable)
+        {
+            return std::move(awaitable);
+        }
+
+        template <typename Awaitable>
+        auto await_transform(Awaitable&& awaitable)
+        {
+            return propagation::details::wrap_awaitable(std::forward<Awaitable>(awaitable));
+        }
+
     private:
         std::weak_ptr<task_state<void>> m_state;
+        propagation::token              m_propagation;
     };
 }

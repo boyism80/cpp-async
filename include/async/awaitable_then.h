@@ -6,6 +6,7 @@
 #include <exception>
 #include "awaitable_result.h"
 #include "awaitable_resume_t.h"
+#include "propagation.h"
 
 namespace async::details
 {
@@ -24,19 +25,24 @@ namespace async::details
     template <typename T, typename Awaitable, typename Continuation>
     struct then_task_factory final
     {
-        static then_task create(Awaitable awaitable, Continuation continuation)
+        static then_task create(Awaitable awaitable, propagation::token snapshot, Continuation continuation)
         {
+            propagation::token snapshot_copy{ snapshot };
+            propagation::set_pending(std::move(snapshot));
+
+            Awaitable captured_awaitable{ std::move(awaitable) };
             awaitable_result<T> result{};
 
             try
             {
-                result.set_value(co_await std::move(awaitable));
+                result.set_value(co_await std::move(captured_awaitable));
             }
             catch (...)
             {
                 result.set_exception(std::current_exception());
             }
 
+            propagation::scoped_guard guard{ std::move(snapshot_copy) };
             continuation(std::move(result));
             co_return;
         }
@@ -45,19 +51,24 @@ namespace async::details
     template <typename Awaitable, typename Continuation>
     struct then_task_factory<void, Awaitable, Continuation> final
     {
-        static then_task create(Awaitable awaitable, Continuation continuation)
+        static then_task create(Awaitable awaitable, propagation::token snapshot, Continuation continuation)
         {
+            propagation::token snapshot_copy{ snapshot };
+            propagation::set_pending(std::move(snapshot));
+
+            Awaitable captured_awaitable{ std::move(awaitable) };
             std::exception_ptr exception{};
 
             try
             {
-                co_await std::move(awaitable);
+                co_await std::move(captured_awaitable);
             }
             catch (...)
             {
                 exception = std::current_exception();
             }
 
+            propagation::scoped_guard guard{ std::move(snapshot_copy) };
             continuation(awaitable_result<void>{ exception });
             co_return;
         }
@@ -71,6 +82,8 @@ namespace async
     {
         using T = awaitable_resume_t<Awaitable>;
 
-        details::then_task_factory<T, Awaitable, Continuation>::create(std::move(awaitable), continuation);
+        propagation::token snapshot{ propagation::capture() };
+        details::then_task_factory<T, Awaitable, Continuation>::create(
+            std::move(awaitable), std::move(snapshot), std::move(continuation));
     }
 }
