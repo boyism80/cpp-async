@@ -117,6 +117,7 @@ namespace async
                 return false;
             }
 
+            propagation::notify_suspend();
             return true;
         }
 
@@ -204,6 +205,7 @@ namespace async::details
 
         std::suspend_never final_suspend() const noexcept
         {
+            propagation::notify_complete();
             run_completion_if_exists(m_state);
             return {};
         }
@@ -261,6 +263,7 @@ namespace async::details
 
         std::suspend_never final_suspend() const noexcept
         {
+            propagation::notify_complete();
             run_completion_if_exists(m_state);
             return {};
         }

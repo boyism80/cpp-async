@@ -3,6 +3,7 @@
 #pragma once
 
 #include <coroutine>
+#include <exception>
 #include <functional>
 #include <memory>
 #include <type_traits>
@@ -17,9 +18,36 @@ namespace async::propagation
         std::function<token()>     capture;
         std::function<void(token)> install;
         std::function<void(token)> restore;
+        std::function<void()>      on_suspend;
+        std::function<void()>      on_complete;
     };
 
     hooks& runtime();
+
+    inline void notify_suspend()
+    {
+        hooks& registered{ runtime() };
+        if (registered.on_suspend)
+        {
+            registered.on_suspend();
+        }
+    }
+
+    inline void notify_complete() noexcept
+    {
+        try
+        {
+            hooks& registered{ runtime() };
+            if (registered.on_complete)
+            {
+                registered.on_complete();
+            }
+        }
+        catch (...)
+        {
+            std::terminate();
+        }
+    }
 
     inline token capture()
     {
@@ -100,6 +128,23 @@ namespace async::propagation::details
         install(propagation);
     }
 
+    template <typename Result>
+    bool suspends_after_await_suspend(const Result& result)
+    {
+        if constexpr (std::is_same_v<Result, bool>)
+        {
+            return result;
+        }
+        else if constexpr (std::is_void_v<Result>)
+        {
+            return true;
+        }
+        else
+        {
+            return static_cast<bool>(result);
+        }
+    }
+
     template <typename Awaitable>
     struct propagation_awaiter final
     {
@@ -115,7 +160,24 @@ namespace async::propagation::details
         decltype(auto) await_suspend(std::coroutine_handle<Promise> handle)
         {
             propagation = capture();
-            return awaitable.await_suspend(handle);
+
+            using suspend_result = decltype(awaitable.await_suspend(handle));
+
+            if constexpr (std::is_void_v<suspend_result>)
+            {
+                awaitable.await_suspend(handle);
+                notify_suspend();
+            }
+            else
+            {
+                auto result = awaitable.await_suspend(handle);
+                if (suspends_after_await_suspend(result))
+                {
+                    notify_suspend();
+                }
+
+                return result;
+            }
         }
 
         decltype(auto) await_resume()
