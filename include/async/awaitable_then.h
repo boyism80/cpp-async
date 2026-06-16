@@ -46,6 +46,31 @@ namespace async::details
             continuation(std::move(result));
             co_return;
         }
+
+        // Overload that sets `completed_immediately` to true if the continuation
+        // runs before create() returns (i.e. the awaitable never suspended).
+        static then_task create(Awaitable awaitable, propagation::token snapshot, Continuation continuation, bool& completed_immediately)
+        {
+            propagation::token snapshot_copy{ snapshot };
+            propagation::set_pending(std::move(snapshot));
+
+            Awaitable captured_awaitable{ std::move(awaitable) };
+            awaitable_result<T> result{};
+
+            try
+            {
+                result.set_value(co_await std::move(captured_awaitable));
+            }
+            catch (...)
+            {
+                result.set_exception(std::current_exception());
+            }
+
+            propagation::scoped_guard guard{ std::move(snapshot_copy) };
+            continuation(std::move(result));
+            completed_immediately = true;
+            co_return;
+        }
     };
 
     template <typename Awaitable, typename Continuation>
@@ -72,6 +97,31 @@ namespace async::details
             continuation(awaitable_result<void>{ exception });
             co_return;
         }
+
+        // Overload that sets `completed_immediately` to true if the continuation
+        // runs before create() returns (i.e. the awaitable never suspended).
+        static then_task create(Awaitable awaitable, propagation::token snapshot, Continuation continuation, bool& completed_immediately)
+        {
+            propagation::token snapshot_copy{ snapshot };
+            propagation::set_pending(std::move(snapshot));
+
+            Awaitable captured_awaitable{ std::move(awaitable) };
+            std::exception_ptr exception{};
+
+            try
+            {
+                co_await std::move(captured_awaitable);
+            }
+            catch (...)
+            {
+                exception = std::current_exception();
+            }
+
+            propagation::scoped_guard guard{ std::move(snapshot_copy) };
+            continuation(awaitable_result<void>{ exception });
+            completed_immediately = true;
+            co_return;
+        }
     };
 }
 
@@ -85,5 +135,21 @@ namespace async
         propagation::token snapshot{ propagation::capture() };
         details::then_task_factory<T, Awaitable, Continuation>::create(
             std::move(awaitable), std::move(snapshot), std::move(continuation));
+    }
+
+    // Returns true if the awaitable completed synchronously (never suspended),
+    // meaning `continuation` was called before awaitable_then returned.
+    // Returns false if the awaitable suspended; `continuation` will be called
+    // later from the thread that resumes it.
+    template <typename Awaitable, typename Continuation>
+    [[nodiscard]] inline bool awaitable_then_immediate(Awaitable awaitable, Continuation continuation)
+    {
+        using T = awaitable_resume_t<Awaitable>;
+
+        bool completed_immediately = false;
+        propagation::token snapshot{ propagation::capture() };
+        details::then_task_factory<T, Awaitable, Continuation>::create(
+            std::move(awaitable), std::move(snapshot), std::move(continuation), completed_immediately);
+        return completed_immediately;
     }
 }
