@@ -22,6 +22,46 @@ namespace async::details
         };
     };
 
+    // ---------------------------------------------------------------------------
+    // suspension_probe
+    //
+    // Wraps an awaiter to detect whether co_await actually suspends.
+    // `suspended` is set to true only when await_suspend is called and returns
+    // true or void (coroutine actually suspends, or symmetric-transfers away).
+    // When await_ready() returns true (no await_suspend call), or when
+    // await_suspend returns false (eager-cancel), `suspended` stays false.
+    // ---------------------------------------------------------------------------
+    template <typename Inner>
+    struct suspension_probe
+    {
+        Inner _inner;
+        bool& _suspended;
+
+        bool await_ready() noexcept(noexcept(_inner.await_ready()))
+        {
+            return _inner.await_ready();
+        }
+
+        template <typename Handle>
+        decltype(auto) await_suspend(Handle h) noexcept(noexcept(_inner.await_suspend(h)))
+        {
+            decltype(auto) r = _inner.await_suspend(h);
+            if constexpr (std::is_same_v<std::remove_cvref_t<decltype(r)>, bool>)
+                _suspended = r;
+            else
+                _suspended = true; // void or coroutine_handle: always suspends
+            return r;
+        }
+
+        decltype(auto) await_resume()
+        {
+            return _inner.await_resume();
+        }
+    };
+
+    // ---------------------------------------------------------------------------
+    // then_task_factory — used by awaitable_then (continuation takes result only)
+    // ---------------------------------------------------------------------------
     template <typename T, typename Awaitable, typename Continuation>
     struct then_task_factory final
     {
@@ -44,31 +84,6 @@ namespace async::details
 
             propagation::scoped_guard guard{ std::move(snapshot_copy) };
             continuation(std::move(result));
-            co_return;
-        }
-
-        // Overload that sets `completed_immediately` to true if the continuation
-        // runs before create() returns (i.e. the awaitable never suspended).
-        static then_task create(Awaitable awaitable, propagation::token snapshot, Continuation continuation, bool& completed_immediately)
-        {
-            propagation::token snapshot_copy{ snapshot };
-            propagation::set_pending(std::move(snapshot));
-
-            Awaitable captured_awaitable{ std::move(awaitable) };
-            awaitable_result<T> result{};
-
-            try
-            {
-                result.set_value(co_await std::move(captured_awaitable));
-            }
-            catch (...)
-            {
-                result.set_exception(std::current_exception());
-            }
-
-            propagation::scoped_guard guard{ std::move(snapshot_copy) };
-            continuation(std::move(result));
-            completed_immediately = true;
             co_return;
         }
     };
@@ -97,29 +112,80 @@ namespace async::details
             continuation(awaitable_result<void>{ exception });
             co_return;
         }
+    };
 
-        // Overload that sets `completed_immediately` to true if the continuation
-        // runs before create() returns (i.e. the awaitable never suspended).
-        static then_task create(Awaitable awaitable, propagation::token snapshot, Continuation continuation, bool& completed_immediately)
+    // ---------------------------------------------------------------------------
+    // then_task_factory_immediate
+    //
+    // Used by awaitable_then_immediate.
+    // Continuation signature: void(awaitable_result<T>, bool immediate)
+    //   - `immediate` is true  when the pipeline never suspended (sync path)
+    //   - `immediate` is false when the pipeline suspended (async path)
+    //
+    // `completed_immediately` (out-param) is written only in the sync path while
+    // the caller's stack frame is still alive; the async path must not touch it.
+    // ---------------------------------------------------------------------------
+    template <typename T, typename Awaitable, typename Continuation>
+    struct then_task_factory_immediate final
+    {
+        static then_task create(Awaitable awaitable, propagation::token snapshot,
+                                Continuation continuation, bool& completed_immediately)
+        {
+            propagation::token snapshot_copy{ snapshot };
+            propagation::set_pending(std::move(snapshot));
+
+            Awaitable captured_awaitable{ std::move(awaitable) };
+            awaitable_result<T> result{};
+            bool did_suspend = false;
+
+            try
+            {
+                result.set_value(
+                    co_await suspension_probe<Awaitable>{ std::move(captured_awaitable), did_suspend });
+            }
+            catch (...)
+            {
+                result.set_exception(std::current_exception());
+            }
+
+            // Write completed_immediately only in the sync path. In the async path
+            // the caller's stack is gone and the reference would be dangling.
+            if (!did_suspend)
+                completed_immediately = true;
+
+            propagation::scoped_guard guard{ std::move(snapshot_copy) };
+            continuation(std::move(result), !did_suspend);
+            co_return;
+        }
+    };
+
+    template <typename Awaitable, typename Continuation>
+    struct then_task_factory_immediate<void, Awaitable, Continuation> final
+    {
+        static then_task create(Awaitable awaitable, propagation::token snapshot,
+                                Continuation continuation, bool& completed_immediately)
         {
             propagation::token snapshot_copy{ snapshot };
             propagation::set_pending(std::move(snapshot));
 
             Awaitable captured_awaitable{ std::move(awaitable) };
             std::exception_ptr exception{};
+            bool did_suspend = false;
 
             try
             {
-                co_await std::move(captured_awaitable);
+                co_await suspension_probe<Awaitable>{ std::move(captured_awaitable), did_suspend };
             }
             catch (...)
             {
                 exception = std::current_exception();
             }
 
+            if (!did_suspend)
+                completed_immediately = true;
+
             propagation::scoped_guard guard{ std::move(snapshot_copy) };
-            continuation(awaitable_result<void>{ exception });
-            completed_immediately = true;
+            continuation(awaitable_result<void>{ exception }, !did_suspend);
             co_return;
         }
     };
@@ -137,10 +203,20 @@ namespace async
             std::move(awaitable), std::move(snapshot), std::move(continuation));
     }
 
-    // Returns true if the awaitable completed synchronously (never suspended),
-    // meaning `continuation` was called before awaitable_then returned.
-    // Returns false if the awaitable suspended; `continuation` will be called
-    // later from the thread that resumes it.
+    // Returns true if the awaitable completed synchronously (never suspended).
+    //
+    // The continuation receives two arguments:
+    //   (awaitable_result<T> result, bool immediate)
+    //
+    // `immediate` mirrors the return value: true when called from the sync path
+    // (before awaitable_then_immediate returns), false from the async path.
+    // This lets the continuation avoid a shared_ptr for the sync/async decision:
+    //
+    //   auto imm = awaitable_then_immediate(task, [lua](auto result, bool immediate) {
+    //       result();
+    //       if (!immediate) lua->resume(0);
+    //   });
+    //   return imm ? 0 : lua->yield(0);
     template <typename Awaitable, typename Continuation>
     [[nodiscard]] inline bool awaitable_then_immediate(Awaitable awaitable, Continuation continuation)
     {
@@ -148,7 +224,7 @@ namespace async
 
         bool completed_immediately = false;
         propagation::token snapshot{ propagation::capture() };
-        details::then_task_factory<T, Awaitable, Continuation>::create(
+        details::then_task_factory_immediate<T, Awaitable, Continuation>::create(
             std::move(awaitable), std::move(snapshot), std::move(continuation), completed_immediately);
         return completed_immediately;
     }
