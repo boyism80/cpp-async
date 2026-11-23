@@ -151,6 +151,8 @@ namespace async::details
 
                 try
                 {
+                    // The waiter installs its own context when it resumes. Put the caller's context back afterwards.
+                    const propagation::scoped_guard guard{ propagation::capture() };
                     possibleCompletion();
                 }
                 catch (...)

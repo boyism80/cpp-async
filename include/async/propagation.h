@@ -170,6 +170,7 @@ namespace async::propagation::details
     {
         Awaitable awaitable;
         token     propagation;
+        bool      captured{ false };
 
         [[nodiscard]] decltype(auto) await_ready() noexcept(noexcept(std::declval<Awaitable>().await_ready()))
         {
@@ -180,6 +181,7 @@ namespace async::propagation::details
         decltype(auto) await_suspend(std::coroutine_handle<Promise> handle)
         {
             propagation = capture();
+            captured = true;
 
             using suspend_result = decltype(awaitable.await_suspend(handle));
 
@@ -202,7 +204,7 @@ namespace async::propagation::details
 
         decltype(auto) await_resume()
         {
-            if (propagation)
+            if (captured)
             {
                 install(std::move(propagation));
             }

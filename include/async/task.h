@@ -22,6 +22,7 @@ namespace async::details
         atomic_acq_rel<void*> stateOrCompletion;
         awaitable_result<T>   result;
         propagation::token    awaiter_propagation;
+        bool                  awaiter_captured{ false };
 
         static std::shared_ptr<task_state> create_shared()
         {
@@ -92,6 +93,7 @@ namespace async
         [[nodiscard]] bool await_suspend(std::coroutine_handle<> handle) const
         {
             m_state->awaiter_propagation = propagation::capture();
+            m_state->awaiter_captured = true;
 
             void* handleAddress{ handle.address() };
 
@@ -139,9 +141,11 @@ namespace async
                 }
             }
 
-            if (auto context = std::exchange(m_state->awaiter_propagation, {}))
+            // Put back the context captured at suspension, even an empty one, so the waiter does not keep running with
+            // the context of whoever resumed it.
+            if (std::exchange(m_state->awaiter_captured, false))
             {
-                propagation::install(std::move(context));
+                propagation::install(std::exchange(m_state->awaiter_propagation, {}));
             }
 
             return m_state->result();

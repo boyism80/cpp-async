@@ -67,9 +67,6 @@ namespace async::details
     {
         static then_task create(Awaitable awaitable, propagation::token snapshot, Continuation continuation)
         {
-            propagation::token snapshot_copy{ snapshot };
-            propagation::set_pending(std::move(snapshot));
-
             Awaitable captured_awaitable{ std::move(awaitable) };
             awaitable_result<T> result{};
 
@@ -82,7 +79,7 @@ namespace async::details
                 result.set_exception(std::current_exception());
             }
 
-            propagation::scoped_guard guard{ std::move(snapshot_copy) };
+            propagation::scoped_guard guard{ std::move(snapshot) };
             continuation(std::move(result));
             co_return;
         }
@@ -93,9 +90,6 @@ namespace async::details
     {
         static then_task create(Awaitable awaitable, propagation::token snapshot, Continuation continuation)
         {
-            propagation::token snapshot_copy{ snapshot };
-            propagation::set_pending(std::move(snapshot));
-
             Awaitable captured_awaitable{ std::move(awaitable) };
             std::exception_ptr exception{};
 
@@ -108,7 +102,7 @@ namespace async::details
                 exception = std::current_exception();
             }
 
-            propagation::scoped_guard guard{ std::move(snapshot_copy) };
+            propagation::scoped_guard guard{ std::move(snapshot) };
             continuation(awaitable_result<void>{ exception });
             co_return;
         }
@@ -131,9 +125,6 @@ namespace async::details
         static then_task create(Awaitable awaitable, propagation::token snapshot,
                                 Continuation continuation, bool& completed_immediately)
         {
-            propagation::token snapshot_copy{ snapshot };
-            propagation::set_pending(std::move(snapshot));
-
             Awaitable captured_awaitable{ std::move(awaitable) };
             awaitable_result<T> result{};
             bool did_suspend = false;
@@ -153,7 +144,7 @@ namespace async::details
             if (!did_suspend)
                 completed_immediately = true;
 
-            propagation::scoped_guard guard{ std::move(snapshot_copy) };
+            propagation::scoped_guard guard{ std::move(snapshot) };
             continuation(std::move(result), !did_suspend);
             co_return;
         }
@@ -165,9 +156,6 @@ namespace async::details
         static then_task create(Awaitable awaitable, propagation::token snapshot,
                                 Continuation continuation, bool& completed_immediately)
         {
-            propagation::token snapshot_copy{ snapshot };
-            propagation::set_pending(std::move(snapshot));
-
             Awaitable captured_awaitable{ std::move(awaitable) };
             std::exception_ptr exception{};
             bool did_suspend = false;
@@ -184,7 +172,7 @@ namespace async::details
             if (!did_suspend)
                 completed_immediately = true;
 
-            propagation::scoped_guard guard{ std::move(snapshot_copy) };
+            propagation::scoped_guard guard{ std::move(snapshot) };
             continuation(awaitable_result<void>{ exception }, !did_suspend);
             co_return;
         }
