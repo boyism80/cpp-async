@@ -179,6 +179,18 @@ namespace async::details
 
         if (possibleCompletion)
         {
+            const std::shared_ptr<task_state<T>> sharedState{ state.lock() };
+
+            if (sharedState)
+            {
+                const propagation::token context{ sharedState->awaiter_propagation };
+
+                if (propagation::resume_elsewhere(context, possibleCompletion))
+                {
+                    return;
+                }
+            }
+
             // This call is not technically noexcept; it could throw only if the coroutine has an unhandled exception
             // and the call to its promise.unhandled_exception() itself throws. Because the C++20 standard requires that
             // co_await of a final_suspend not be potentially throwing, and this function is called from task's

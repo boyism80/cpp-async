@@ -142,6 +142,13 @@ namespace async::details
 
             if (possibleCompletion)
             {
+                const propagation::token context{ m_taskState->awaiter_propagation };
+
+                if (propagation::resume_elsewhere(context, possibleCompletion))
+                {
+                    return true;
+                }
+
                 try
                 {
                     possibleCompletion();

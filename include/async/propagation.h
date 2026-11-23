@@ -20,6 +20,7 @@ namespace async::propagation
         std::function<void(token)> restore;
         std::function<void()>      on_suspend;
         std::function<void()>      on_complete;
+        std::function<bool(const token&, std::coroutine_handle<>)> resume;
     };
 
     hooks& runtime();
@@ -76,6 +77,25 @@ namespace async::propagation
         {
             registered.restore(std::move(context));
         }
+    }
+
+    /// Lets the runtime resume a waiting coroutine somewhere else. Returns true when the runtime took the handle.
+    inline bool resume_elsewhere(const token& context, std::coroutine_handle<> handle) noexcept
+    {
+        try
+        {
+            hooks& registered{ runtime() };
+            if (registered.resume)
+            {
+                return registered.resume(context, handle);
+            }
+        }
+        catch (...)
+        {
+            std::terminate();
+        }
+
+        return false;
     }
 
     void set_pending(token context);
