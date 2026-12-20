@@ -7,20 +7,52 @@
 
 namespace async::details
 {
-    template <typename T, typename = std::void_t<void, void>>
+    // std::void_t is an alias template, so clang canonicalizes every
+    // std::void_t<...> to plain void and treats partial specializations that
+    // differ only inside void_t as redefinitions. A class-template member type
+    // stays dependent and keeps the specializations distinct on every compiler.
+    template <typename...>
+    struct make_void
+    {
+        using type = void;
+    };
+
+    template <typename T, typename = void>
+    struct has_member_co_await : std::false_type
+    {
+    };
+
+    template <typename T>
+    struct has_member_co_await<T, typename make_void<decltype(std::declval<T>().operator co_await())>::type>
+        : std::true_type
+    {
+    };
+
+    template <typename T, typename = void>
+    struct has_free_co_await : std::false_type
+    {
+    };
+
+    template <typename T>
+    struct has_free_co_await<T, typename make_void<decltype(operator co_await(std::declval<T>()))>::type>
+        : std::true_type
+    {
+    };
+
+    template <typename T, bool Member = has_member_co_await<T>::value, bool Free = has_free_co_await<T>::value>
     struct co_await_operator_or_self final
     {
         using type = T;
     };
 
-    template <typename T>
-    struct co_await_operator_or_self<T, std::void_t<decltype(std::declval<T>().operator co_await()), void>> final
+    template <typename T, bool Free>
+    struct co_await_operator_or_self<T, true, Free> final
     {
         using type = decltype(std::declval<T>().operator co_await());
     };
 
     template <typename T>
-    struct co_await_operator_or_self<T, std::void_t<void, decltype(operator co_await(std::declval<T>()))>> final
+    struct co_await_operator_or_self<T, false, true> final
     {
         using type = decltype(operator co_await(std::declval<T>()));
     };
